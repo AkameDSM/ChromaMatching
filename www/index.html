@@ -112,8 +112,8 @@
     .palette-card { padding: 8px; }
     .palette { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
     .well {
-      position: relative; aspect-ratio: 1; border-radius: 50%;
-      max-height: 52px; margin: 0 auto; width: 100%; max-width: 52px;
+      position: relative; width: 48px; height: 48px; border-radius: 50%;
+      margin: 0 auto;
       border: 2px solid rgba(255,255,255,0.14); padding: 0; overflow: visible;
       box-shadow:
         inset -5px -6px 10px rgba(0,0,0,0.45),
@@ -524,4 +524,377 @@
     const DISPLAY_FRAG = `#version 300 es
       precision highp float;
       in vec2 vUv;
-      
+      uniform sampler2D uTex;
+      out vec4 fragColor;
+      void main() {
+        vec2 g = abs(fract(vUv * vec2(18.0, 13.5) - 0.5) - 0.5) / fwidth(vUv * vec2(18.0, 13.5));
+        float line = 1.0 - min(min(g.x, g.y), 1.0);
+        vec3 bg = mix(vec3(0.96, 0.955, 0.94), vec3(0.915, 0.91, 0.90), line * 0.35);
+
+        vec4 p = texture(uTex, vUv);
+        vec2 px = vec2(1.0 / 512.0, 1.0 / 384.0) * 2.4;
+        float hL = texture(uTex, vUv - vec2(px.x, 0.0)).a;
+        float hR = texture(uTex, vUv + vec2(px.x, 0.0)).a;
+        float hD = texture(uTex, vUv - vec2(0.0, px.y)).a;
+        float hU = texture(uTex, vUv + vec2(0.0, px.y)).a;
+
+        float sh = texture(uTex, clamp(vUv + vec2(px.x * 2.2, -px.y * 2.2), 0.0, 1.0)).a;
+        float shadow = smoothstep(0.08, 0.45, sh) * (1.0 - smoothstep(0.08, 0.22, p.a)) * 0.14;
+        bg = mix(bg, vec3(0.76, 0.75, 0.73), shadow);
+
+        if (p.a < 0.08) { fragColor = vec4(bg, 1.0); return; }
+
+        vec3 n = normalize(vec3((hL - hR) * 8.5, (hD - hU) * 8.5, 1.0));
+        vec3 lightDir = normalize(vec3(-0.52, 0.68, 0.75));
+        float diff = max(dot(n, lightDir), 0.0) * 0.32 + 0.76;
+        float specTight = pow(max(dot(reflect(-lightDir, n), vec3(0.0, 0.0, 1.0)), 0.0), 56.0) * 0.58;
+        float specBroad = pow(max(dot(reflect(-lightDir, n), vec3(0.0, 0.0, 1.0)), 0.0), 12.0) * 0.16;
+
+        float crease = clamp(length(vec2(hL - hR, hD - hU)) * 0.75, 0.0, 0.22);
+        vec3 paintCol = mix(p.rgb, p.rgb * 0.72, crease) * diff + vec3(specTight + specBroad) * smoothstep(0.22, 0.75, p.a);
+        float mask = smoothstep(0.08, 0.18, p.a);
+        fragColor = vec4(mix(bg, paintCol, mask), 1.0);
+      }
+    `;
+
+    function compile(type, src) {
+      const sh = gl.createShader(type);
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      return sh;
+    }
+    function program(fsSrc) {
+      const p = gl.createProgram();
+      gl.attachShader(p, compile(gl.VERTEX_SHADER, VERT));
+      gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fsSrc));
+      gl.linkProgram(p);
+      return p;
+    }
+
+    const pSplat = program(SPLAT_BLOB_FRAG);
+    const pSmear = program(SMEAR_FRAG);
+    const pHomog = program(HOMOGENIZE_FRAG);
+    const pCutHalf = program(CUT_HALF_FRAG);
+    const pDisplay = program(DISPLAY_FRAG);
+
+    const quad = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+
+    function makeRT() {
+      const tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, TEX_W, TEX_H, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      const fb = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      return { tex, fb };
+    }
+
+    let rtA = makeRT(), rtB = makeRT();
+    function swap() { const t = rtA; rtA = rtB; rtB = t; }
+
+    function runPass(prog, targetFb, setup) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, targetFb);
+      gl.viewport(0, 0, targetFb ? TEX_W : els.canvas.width, targetFb ? TEX_H : els.canvas.height);
+      gl.useProgram(prog);
+      const loc = gl.getAttribLocation(prog, "aPos");
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, rtA.tex);
+      gl.uniform1i(gl.getUniformLocation(prog, "uTex"), 0);
+      if (setup) setup(prog);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+
+    function clearGPU(hideResult = true) {
+      [rtA, rtB].forEach(rt => {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, rt.fb);
+        gl.clearColor(0, 0, 0, 0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+      });
+      state.used.clear();
+      state.hasPaint = false;
+      state.mixFrames = 0;
+      state.mixTargetRgb = null;
+      if (hideResult && els.resultDialog.open) els.resultDialog.close();
+      renderUI();
+    }
+
+    function sampleKMAverageRgb() {
+      if (!state.hasPaint) return null;
+      const sample = new Uint8Array(TEX_W * TEX_H * 4);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, rtA.fb);
+      gl.readPixels(0, 0, TEX_W, TEX_H, gl.RGBA, gl.UNSIGNED_BYTE, sample);
+      let rLin = 0, gLin = 0, bLin = 0, wSum = 0;
+      for (let i = 0; i < sample.length; i += 64) {
+        const a = sample[i + 3];
+        if (a > 40) {
+          const w = a / 255;
+          rLin += srgbToLin(sample[i]) * w;
+          gLin += srgbToLin(sample[i + 1]) * w;
+          bLin += srgbToLin(sample[i + 2]) * w;
+          wSum += w;
+        }
+      }
+      if (!wSum) return null;
+      return {
+        r: linToSrgb(rLin / wSum),
+        g: linToSrgb(gLin / wSum),
+        b: linToSrgb(bLin / wSum)
+      };
+    }
+
+    function findPaintMedianX() {
+      const sample = new Uint8Array(TEX_W * TEX_H * 4);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, rtA.fb);
+      gl.readPixels(0, 0, TEX_W, TEX_H, gl.RGBA, gl.UNSIGNED_BYTE, sample);
+
+      const colCounts = new Float32Array(TEX_W);
+      let total = 0;
+      for (let y = 0; y < TEX_H; y += 2) {
+        const row = y * TEX_W * 4;
+        for (let x = 0; x < TEX_W; x++) {
+          const a = sample[row + x * 4 + 3];
+          if (a > 24) {
+            colCounts[x] += a;
+            total += a;
+          }
+        }
+      }
+      if (!total) return 0.5;
+      const half = total * 0.5;
+      let acc = 0;
+      for (let x = 0; x < TEX_W; x++) {
+        acc += colCounts[x];
+        if (acc >= half) return x / TEX_W;
+      }
+      return 0.5;
+    }
+
+    function matchPercent(mixedHex, targetHex) {
+      if (!mixedHex) return 0;
+      const m = hexToRgb(mixedHex), t = hexToRgb(targetHex);
+      const dist = Math.hypot(m.r - t.r, m.g - t.g, m.b - t.b);
+      return Math.max(0, Math.round((1 - dist / 441.67) * 100));
+    }
+
+    function addPaint(hex) {
+      const c = hexToRgb(hex);
+      const x = 0.24 + Math.random() * 0.52;
+      const y = 0.24 + Math.random() * 0.52;
+      const rad = Math.min(0.24, 0.088 + Math.sqrt(state.dose) * 0.064);
+      runPass(pSplat, rtB.fb, prog => {
+        gl.uniform2f(gl.getUniformLocation(prog, "uPos"), x, y);
+        gl.uniform1f(gl.getUniformLocation(prog, "uRadius"), rad);
+        gl.uniform3f(gl.getUniformLocation(prog, "uColor"), c.r / 255, c.g / 255, c.b / 255);
+        gl.uniform1f(gl.getUniformLocation(prog, "uAmount"), Math.min(1, 0.35 + state.dose * 0.28));
+        gl.uniform1f(gl.getUniformLocation(prog, "uSeed"), Math.random() * 100.0);
+      });
+      swap();
+      state.used.set(hex.toUpperCase(), (state.used.get(hex.toUpperCase()) || 0) + state.dose);
+      state.hasPaint = true;
+      renderUI();
+    }
+
+    function triggerAutoMix() {
+      if (!state.hasPaint) return;
+      const avg = sampleKMAverageRgb();
+      if (!avg) return;
+      els.canvasCard.classList.remove("shake-anim");
+      void els.canvasCard.offsetWidth;
+      els.canvasCard.classList.add("shake-anim");
+      state.mixTargetRgb = [avg.r / 255, avg.g / 255, avg.b / 255];
+      state.mixFrames = 18;
+      renderUI();
+    }
+
+    let lastPt = null;
+    function getUv(e) {
+      const r = els.canvas.getBoundingClientRect();
+      return { x: (e.clientX - r.left) / r.width, y: 1 - (e.clientY - r.top) / r.height };
+    }
+    els.canvas.addEventListener("pointerdown", e => {
+      if (!state.hasPaint || state.mixFrames > 0) return;
+      els.canvas.setPointerCapture(e.pointerId);
+      lastPt = getUv(e);
+    });
+    els.canvas.addEventListener("pointermove", e => {
+      if (!lastPt) return;
+      const pt = getUv(e);
+      runPass(pSmear, rtB.fb, prog => {
+        gl.uniform2f(gl.getUniformLocation(prog, "uPos"), pt.x, pt.y);
+        gl.uniform2f(gl.getUniformLocation(prog, "uDelta"), pt.x - lastPt.x, pt.y - lastPt.y);
+        gl.uniform1f(gl.getUniformLocation(prog, "uRadius"), 0.15);
+        gl.uniform1f(gl.getUniformLocation(prog, "uStrength"), 0.62);
+      });
+      swap();
+      lastPt = pt;
+    });
+    els.canvas.addEventListener("pointerup", () => { lastPt = null; renderUI(); });
+
+    let lastShakeMs = 0;
+    window.addEventListener("devicemotion", e => {
+      const acc = e.accelerationIncludingGravity;
+      if (!acc) return;
+      const mag = Math.hypot(acc.x || 0, acc.y || 0, acc.z || 0);
+      const now = Date.now();
+      if (mag > 28 && now - lastShakeMs > 1200) { lastShakeMs = now; triggerAutoMix(); }
+    });
+
+    function resize() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const r = els.canvas.getBoundingClientRect();
+      els.canvas.width = Math.max(1, Math.round(r.width * dpr));
+      els.canvas.height = Math.max(1, Math.round(r.height * dpr));
+    }
+
+    function setDose(v) {
+      state.dose = Number(v);
+      document.querySelectorAll(".dose-btn").forEach(b =>
+        b.classList.toggle("active", Math.abs(parseFloat(b.dataset.dose) - state.dose) < 0.01)
+      );
+    }
+
+    function renderPalette() {
+      const colors = PALETTES[state.season] || PALETTES.All;
+      els.palette.innerHTML = "";
+      for (const hex of colors) {
+        const btn = document.createElement("button");
+        btn.className = "well";
+        btn.style.backgroundColor = hex;
+        btn.addEventListener("click", () => addPaint(hex));
+        const used = state.used.get(hex.toUpperCase());
+        if (used) {
+          const badge = document.createElement("span");
+          badge.className = "well-badge";
+          badge.textContent = `×${Number(used.toFixed(2))}`;
+          btn.appendChild(badge);
+        }
+        els.palette.appendChild(btn);
+      }
+    }
+
+    function renderUI() {
+      els.targetSwatch.style.background = state.target.hex;
+      els.targetName.textContent = state.target.hex.toUpperCase();
+      const best = state.book
+        .filter(e => e.targetHex.toUpperCase() === state.target.hex.toUpperCase())
+        .sort((a, b) => b.score - a.score)[0];
+      els.bestScore.textContent = best ? `Best ${best.score}%` : "Best —";
+
+      els.doneBtn.disabled = !state.hasPaint;
+      els.shakeBtn.disabled = !state.hasPaint || state.mixFrames > 0;
+      renderPalette();
+    }
+
+    let time = 0;
+    function frame() {
+      time += 0.016;
+      if (state.mixFrames > 0 && state.mixTargetRgb) {
+        const rate = state.mixFrames === 1 ? 1.0 : 0.28;
+        runPass(pHomog, rtB.fb, prog => {
+          gl.uniform3f(gl.getUniformLocation(prog, "uTarget"), state.mixTargetRgb[0], state.mixTargetRgb[1], state.mixTargetRgb[2]);
+          gl.uniform1f(gl.getUniformLocation(prog, "uRate"), rate);
+          gl.uniform1f(gl.getUniformLocation(prog, "uTime"), time);
+        });
+        swap();
+        state.mixFrames--;
+        if (state.mixFrames === 0) renderUI();
+      }
+      runPass(pDisplay, null);
+      requestAnimationFrame(frame);
+    }
+
+    DOSES.forEach(d => {
+      const btn = document.createElement("button");
+      btn.className = "dose-btn" + (d === state.dose ? " active" : "");
+      btn.dataset.dose = d;
+      btn.textContent = `${d}×`;
+      btn.addEventListener("click", () => setDose(d));
+      els.dosePresets.appendChild(btn);
+    });
+    els.seasonSelect.addEventListener("change", e => { state.season = e.target.value; renderPalette(); });
+    els.pickColorBtn.addEventListener("click", () => els.customColorInput.click());
+    els.customColorInput.addEventListener("input", e => {
+      const hex = e.target.value.toUpperCase();
+      state.target = { name: hex, hex, season: state.season };
+      if (els.resultDialog.open) els.resultDialog.close();
+      renderUI();
+    });
+    els.shuffleBtn.addEventListener("click", () => {
+      state.target = generateRandomTarget(state.season);
+      clearGPU(true);
+    });
+    els.clearBtn.addEventListener("click", () => clearGPU(true));
+    els.shakeBtn.addEventListener("click", triggerAutoMix);
+    els.tossHalfBtn.addEventListener("click", () => {
+      if (!state.hasPaint) return;
+      const cutX = findPaintMedianX();
+      runPass(pCutHalf, rtB.fb, prog => {
+        gl.uniform1f(gl.getUniformLocation(prog, "uCutX"), cutX);
+      });
+      swap();
+
+      for (const [hex, qty] of state.used.entries()) {
+        const next = Number((qty * 0.5).toFixed(2));
+        if (next <= 0.01) state.used.delete(hex);
+        else state.used.set(hex, next);
+      }
+      renderUI();
+    });
+    els.doneBtn.addEventListener("click", () => {
+      const avg = sampleKMAverageRgb();
+      if (!avg) return;
+      const mixed = rgbToHex(avg.r, avg.g, avg.b);
+      const score = matchPercent(mixed, state.target.hex);
+      const timeStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      state.book.unshift({ targetName: state.target.hex.toUpperCase(), targetHex: state.target.hex, mixedHex: mixed, score, at: timeStr });
+      state.book = state.book.slice(0, 40);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state.book));
+
+      els.resultScore.textContent = `${score}% match`;
+      els.resultTargetSwatch.style.background = state.target.hex;
+      els.resultTargetHex.textContent = state.target.hex.toUpperCase();
+      els.resultMixedSwatch.style.background = mixed;
+      els.resultMixedHex.textContent = mixed;
+      els.resultDialog.showModal();
+
+      els.lastSavedText.innerHTML = `Saved · ${timeStr}`;
+      els.swatchBookBtn.classList.remove("pulse-saved");
+      void els.swatchBookBtn.offsetWidth;
+      els.swatchBookBtn.classList.add("pulse-saved");
+      renderUI();
+    });
+    els.keepTweakingBtn.addEventListener("click", () => els.resultDialog.close());
+    els.nextColorBtn.addEventListener("click", () => {
+      state.target = generateRandomTarget(state.season);
+      clearGPU(true);
+    });
+    els.swatchBookBtn.addEventListener("click", () => {
+      els.swatchList.innerHTML = state.book.length
+        ? state.book.map(item => `
+            <div class="swatch-item">
+              <div class="swatch-mini" style="background:linear-gradient(135deg,${item.targetHex} 50%,${item.mixedHex} 50%)"></div>
+              <div><strong>${item.targetHex}</strong> · ${item.mixedHex}<br><span style="color:var(--muted)">${item.at}</span></div>
+              <strong>${item.score}%</strong>
+            </div>
+          `).join("")
+        : `<p style="color:var(--muted)">No saved matches yet.</p>`;
+      els.bookDialog.showModal();
+    });
+    els.closeBookBtn.addEventListener("click", () => els.bookDialog.close());
+
+    window.addEventListener("resize", resize);
+    resize();
+    clearGPU(true);
+    setDose(1);
+    requestAnimationFrame(frame);
+  </script>
+</body>
+</html>
