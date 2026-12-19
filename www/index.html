@@ -270,26 +270,46 @@
     const DOSES = [0.25, 0.5, 1, 1.5, 2, 3];
     const STORAGE_KEY = "chromalab_book_v1";
 
-    function hslToHex(h, s, l) {
-      s /= 100; l /= 100;
-      const k = n => (n + h / 30) % 12;
-      const a = s * Math.min(l, 1 - l);
-      const f = n => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
-      const toHex = x => Math.round(255 * x).toString(16).padStart(2, "0");
-      return `#${toHex(f(0))}${toHex(f(8))}${toHex(f(4))}`.toUpperCase();
+    function hexToRgb(hex) {
+      const n = parseInt(hex.replace("#", ""), 16);
+      return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+    }
+    function rgbToHex(r, g, b) {
+      return `#${[r, g, b].map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0")).join("").toUpperCase()}`;
+    }
+    function srgbToLin(c) {
+      const x = c / 255;
+      return x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+    }
+    function linToSrgb(c) {
+      const x = Math.max(0, Math.min(1, c));
+      return Math.round((x <= 0.0031308 ? x * 12.92 : 1.055 * Math.pow(x, 1 / 2.4) - 0.055) * 255);
+    }
+
+    function mixHexWeights(entries) {
+      let rLin = 0, gLin = 0, bLin = 0, wSum = 0;
+      for (const { hex, amount } of entries) {
+        const { r, g, b } = hexToRgb(hex);
+        const w = Math.max(0.05, amount);
+        rLin += srgbToLin(r) * w;
+        gLin += srgbToLin(g) * w;
+        bLin += srgbToLin(b) * w;
+        wSum += w;
+      }
+      if (!wSum) return "#808080";
+      return rgbToHex(linToSrgb(rLin / wSum), linToSrgb(gLin / wSum), linToSrgb(bLin / wSum));
     }
 
     function generateRandomTarget(season) {
-      const h = Math.floor(Math.random() * 360);
-      let hex;
-      if (season === "Spring") hex = hslToHex(h, 58 + Math.random() * 34, 52 + Math.random() * 24);
-      else if (season === "Summer") hex = hslToHex(h, 22 + Math.random() * 36, 52 + Math.random() * 26);
-      else if (season === "Autumn") hex = hslToHex(h, 34 + Math.random() * 44, 28 + Math.random() * 28);
-      else if (season === "Winter") hex = hslToHex(h, 55 + Math.random() * 40, 18 + Math.random() * 34);
-      else {
-        const r = Math.floor(Math.random() * 256), g = Math.floor(Math.random() * 256), b = Math.floor(Math.random() * 256);
-        hex = `#${[r, g, b].map(v => v.toString(16).padStart(2, "0")).join("").toUpperCase()}`;
-      }
+      const pool = PALETTES[season] || PALETTES.All;
+      const count = 2 + Math.floor(Math.random() * 3);
+      const picks = [...pool].sort(() => Math.random() - 0.5).slice(0, count);
+      const weights = [0.5, 1, 1.5, 2];
+      const entries = picks.map(hex => ({
+        hex,
+        amount: weights[Math.floor(Math.random() * weights.length)]
+      }));
+      const hex = mixHexWeights(entries);
       return { name: hex, hex, season };
     }
 
@@ -602,41 +622,27 @@
       renderUI();
     }
 
-    function hexToRgb(hex) {
-      const n = parseInt(hex.replace("#", ""), 16);
-      return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
-    }
-    function rgbToHex(r, g, b) {
-      return `#${[r, g, b].map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0")).join("").toUpperCase()}`;
-    }
-
-    function srgbToLin(c) { const x = c / 255; return x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4); }
-    function linToSrgb(c) { const x = Math.max(0, Math.min(1, c)); return Math.round((x <= 0.0031308 ? x * 12.92 : 1.055 * Math.pow(x, 1 / 2.4) - 0.055) * 255); }
     function sampleKMAverageRgb() {
       if (!state.hasPaint) return null;
       const sample = new Uint8Array(TEX_W * TEX_H * 4);
       gl.bindFramebuffer(gl.FRAMEBUFFER, rtA.fb);
       gl.readPixels(0, 0, TEX_W, TEX_H, gl.RGBA, gl.UNSIGNED_BYTE, sample);
-      let kr = 0, kg = 0, kb = 0, lr = 0, lg = 0, lb = 0, wSum = 0;
+      let rLin = 0, gLin = 0, bLin = 0, wSum = 0;
       for (let i = 0; i < sample.length; i += 64) {
         const a = sample[i + 3];
         if (a > 40) {
-          const r = Math.max(0.04, Math.min(0.98, srgbToLin(sample[i])));
-          const g = Math.max(0.04, Math.min(0.98, srgbToLin(sample[i + 1])));
-          const b = Math.max(0.04, Math.min(0.98, srgbToLin(sample[i + 2])));
-          kr += ((1 - r) * (1 - r) / (2 * r)) * a;
-          kg += ((1 - g) * (1 - g) / (2 * g)) * a;
-          kb += ((1 - b) * (1 - b) / (2 * b)) * a;
-          lr += r * a; lg += g * a; lb += b * a;
-          wSum += a;
+          const w = a / 255;
+          rLin += srgbToLin(sample[i]) * w;
+          gLin += srgbToLin(sample[i + 1]) * w;
+          bLin += srgbToLin(sample[i + 2]) * w;
+          wSum += w;
         }
       }
       if (!wSum) return null;
-      const kmToLin = ks => { const k = Math.min(8, ks); return 1 + k - Math.sqrt(Math.max(0, k * k + 2 * k)); };
       return {
-        r: linToSrgb(0.45 * (lr / wSum) + 0.55 * kmToLin(kr / wSum)),
-        g: linToSrgb(0.45 * (lg / wSum) + 0.55 * kmToLin(kg / wSum)),
-        b: linToSrgb(0.45 * (lb / wSum) + 0.55 * kmToLin(kb / wSum))
+        r: linToSrgb(rLin / wSum),
+        g: linToSrgb(gLin / wSum),
+        b: linToSrgb(bLin / wSum)
       };
     }
 
