@@ -503,7 +503,7 @@
           return;
         }
 
-        float outH = mix(hAvg, 0.72, uRate * 0.45);
+        float outH = mix(hAvg, 0.62, uRate * 0.45);
         vec3 baseCol = cur.a > 0.05 ? cur.rgb : uTarget;
         vec3 col = mix(baseCol, uTarget, uRate);
         fragColor = vec4(col, outH);
@@ -546,12 +546,17 @@
 
         vec3 n = normalize(vec3((hL - hR) * 8.5, (hD - hU) * 8.5, 1.0));
         vec3 lightDir = normalize(vec3(-0.52, 0.68, 0.75));
-        float diff = max(dot(n, lightDir), 0.0) * 0.32 + 0.76;
-        float specTight = pow(max(dot(reflect(-lightDir, n), vec3(0.0, 0.0, 1.0)), 0.0), 56.0) * 0.58;
-        float specBroad = pow(max(dot(reflect(-lightDir, n), vec3(0.0, 0.0, 1.0)), 0.0), 12.0) * 0.16;
+        float lum = dot(p.rgb, vec3(0.299, 0.587, 0.114));
+        float darkMask = smoothstep(0.05, 0.42, lum);
+        float diff = max(dot(n, lightDir), 0.0) * mix(0.18, 0.32, darkMask) + mix(0.45, 0.82, darkMask);
+
+        float specTight = pow(max(dot(reflect(-lightDir, n), vec3(0.0, 0.0, 1.0)), 0.0), 72.0) * 0.52;
+        float specBroad = pow(max(dot(reflect(-lightDir, n), vec3(0.0, 0.0, 1.0)), 0.0), 16.0) * 0.14;
+        float specScale = mix(0.22, 1.0, smoothstep(0.05, 0.45, lum));
 
         float crease = clamp(length(vec2(hL - hR, hD - hU)) * 0.75, 0.0, 0.22);
-        vec3 paintCol = mix(p.rgb, p.rgb * 0.72, crease) * diff + vec3(specTight + specBroad) * smoothstep(0.22, 0.75, p.a);
+        vec3 paintCol = mix(p.rgb, p.rgb * 0.72, crease) * diff
+          + vec3(specTight * specScale + specBroad * specScale * 0.5) * smoothstep(0.22, 0.75, p.a);
         float mask = smoothstep(0.08, 0.18, p.a);
         fragColor = vec4(mix(bg, paintCol, mask), 1.0);
       }
